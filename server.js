@@ -10,66 +10,87 @@ const port = process.env.PORT || 4000
 const mongoUri = process.env.MONGODB_URI
 const dbName = process.env.DB_NAME || 'questionnaire'
 
+console.log('[Server] Initializing...')
+console.log('[Server] PORT:', port)
+console.log('[Server] DB_NAME:', dbName)
+console.log('[Server] MONGODB_URI exists:', !!mongoUri)
+
 if (!mongoUri) {
-  console.error('Missing MONGODB_URI in environment variables.')
+  console.error('[Server] ERROR: Missing MONGODB_URI in environment variables.')
   process.exit(1)
 }
 
-const client = new MongoClient(mongoUri)
+const client = new MongoClient(mongoUri, {
+  serverSelectionTimeoutMS: 10000,
+  connectTimeoutMS: 10000,
+})
+
+let collection = null
+
+// Health check before DB connection
+app.use(cors())
+app.use(express.json())
+
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'running', dbReady: !!collection })
+})
 
 async function startServer() {
-  await client.connect()
-  const db = client.db(dbName)
-  const collection = db.collection('responses')
+  try {
+    console.log('[Server] Connecting to MongoDB...')
+    await client.connect()
+    console.log('[Server] Connected to MongoDB')
 
-  app.use(cors())
-  app.use(express.json())
+    const db = client.db(dbName)
+    collection = db.collection('responses')
+    console.log('[Server] Collection ready')
 
-  app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', db: dbName })
-  })
+    app.post('/api/questionnaire', async (req, res) => {
+      const payload = req.body
 
-  app.post('/api/questionnaire', async (req, res) => {
-    const payload = req.body
+      if (!payload || typeof payload !== 'object') {
+        return res.status(400).json({ message: 'Invalid questionnaire payload' })
+      }
 
-    if (!payload || typeof payload !== 'object') {
-      return res.status(400).json({ message: 'Invalid questionnaire payload' })
-    }
+      try {
+        const result = await collection.insertOne({
+          ...payload,
+          createdAt: new Date(),
+        })
 
-    try {
-      const result = await collection.insertOne({
-        ...payload,
-        createdAt: new Date(),
-      })
+        console.log('[Server] Saved questionnaire:', result.insertedId)
+        res.status(201).json({ success: true, insertedId: result.insertedId })
+      } catch (error) {
+        console.error('[Server] Failed to save questionnaire:', error.message)
+        res.status(500).json({ message: 'Could not save questionnaire' })
+      }
+    })
 
-      res.status(201).json({ success: true, insertedId: result.insertedId })
-    } catch (error) {
-      console.error('Failed to save questionnaire:', error)
-      res.status(500).json({ message: 'Could not save questionnaire' })
-    }
-  })
+    app.get('/api/questionnaire', async (req, res) => {
+      try {
+        const items = await collection
+          .find()
+          .sort({ createdAt: -1 })
+          .limit(50)
+          .toArray()
 
-  app.get('/api/questionnaire', async (req, res) => {
-    try {
-      const items = await collection
-        .find()
-        .sort({ createdAt: -1 })
-        .limit(50)
-        .toArray()
+        res.json(items)
+      } catch (error) {
+        console.error('[Server] Failed to fetch questionnaires:', error.message)
+        res.status(500).json({ message: 'Could not fetch questionnaires' })
+      }
+    })
 
-      res.json(items)
-    } catch (error) {
-      console.error('Failed to fetch questionnaires:', error)
-      res.status(500).json({ message: 'Could not fetch questionnaires' })
-    }
-  })
-
-  app.listen(port, () => {
-    console.log(`Server running on http://localhost:${port}`)
-  })
+    app.listen(port, () => {
+      console.log(`[Server] Listening on port ${port}`)
+    })
+  } catch (error) {
+    console.error('[Server] FATAL ERROR:', error.message)
+    console.error('[Server] Stack:', error.stack)
+    process.exit(1)
+  }
 }
 
-startServer().catch(error => {
-  console.error('Server failed to start:', error)
-  process.exit(1)
-})
+console.log('[Server] Calling startServer()...')
+startServer()
+
